@@ -52,9 +52,11 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/keystore"
-          KS="$RUNNER_TEMP/keystore/syncscope.jks"
+          # 新证书由 Windows New-SelfSignedCertificate 导出，格式为 PKCS12(.p12)。
+          # 必须保留 .p12 扩展名，否则 apksigner 会按 JKS 解析并报 "entry does not contain a key"。
+          KS="$RUNNER_TEMP/keystore/syncscope.p12"
           printf '%s' "$KS_B64" | base64 -d > "$KS"
-          echo "使用仓库 Secret 中的正式签名密钥"
+          echo "使用仓库 Secret 中的正式签名密钥（PKCS12）"
 
       - name: Build
         run: |
@@ -80,9 +82,11 @@ jobs:
             exit 1
           fi
           mkdir -p signed
+          KS="$RUNNER_TEMP/keystore/syncscope.p12"
+          keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" >/dev/null
           for apk in $(find app/build/outputs -name '*.apk'); do
             "$APKSIGNER" sign \
-              --ks "$RUNNER_TEMP/keystore/syncscope.jks" \
+              --ks "$KS" --ks-type PKCS12 \
               --ks-key-alias "$KEY_ALIAS" \
               --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
               --out "signed/$(basename "$apk")" "$apk"
