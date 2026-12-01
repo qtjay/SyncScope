@@ -99,7 +99,7 @@ jobs:
               --ks "$KS" --ks-type PKCS12 \
               --ks-key-alias "$REAL_ALIAS" \
               --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
-              --out "signed/$(basename "$apk")" "$apk"
+              --out "signed/SyncScope-${GITHUB_REF_NAME}.apk" "$apk"
           done
           "$APKSIGNER" verify signed/*.apk
           ls -la signed
