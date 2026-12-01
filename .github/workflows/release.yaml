@@ -83,11 +83,21 @@ jobs:
           fi
           mkdir -p signed
           KS="$RUNNER_TEMP/keystore/syncscope.p12"
-          keytool -list -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" >/dev/null
+          # Windows 导出的 PFX 常把友好名暴露为 trustedCertEntry（无私钥），
+          # 真正的私钥在另一个别名下。这里从 keystore 自动探测 PrivateKeyEntry，
+          # 不依赖 KEY_ALIAS Secret，避免 "entry does not contain a key"。
+          keytool -list -v -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" > keystore-list.txt
+          REAL_ALIAS="$(awk '/^Alias name:/{a=$0; sub(/^Alias name: /,"",a)} /^Entry type: PrivateKeyEntry/{print a; exit}' keystore-list.txt)"
+          if [ -z "$REAL_ALIAS" ]; then
+            echo "keystore 中未找到 PrivateKeyEntry，签名终止"
+            grep -E '^Alias name:|^Entry type:' keystore-list.txt || true
+            exit 1
+          fi
+          echo "检测到私钥别名并完成校验"
           for apk in $(find app/build/outputs -name '*.apk'); do
             "$APKSIGNER" sign \
               --ks "$KS" --ks-type PKCS12 \
-              --ks-key-alias "$KEY_ALIAS" \
+              --ks-key-alias "$REAL_ALIAS" \
               --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
               --out "signed/$(basename "$apk")" "$apk"
           done
