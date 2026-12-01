@@ -40,45 +40,40 @@ jobs:
           echo "24333f8a63b7025aa0b0f6a5c1d5c1da" > "$SDK/licenses/android-sdk-preview-license"
           echo "已写入 SDK 许可"
 
-      # 签名密钥必须跨构建复用：每次重新生成会导致各版本签名不一致，
-      # Android 会拒绝覆盖安装（只能卸载后重装）。
-      - name: Restore signing keystore from cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/keystore/syncscope.jks
-          key: syncscope-signing-keystore-v1
-
-      - name: Prepare keystore
+      # 正式签名密钥必须来自仓库 Secret，且四个变量缺一不可。
+      # 绝不自动生成临时密钥：那样会让每次发布签名不一致，Android 拒绝覆盖安装。
+      - name: Prepare signing keystore
         env:
-          KS_B64: ${{ secrets.FORK_SIGNING_KEYSTORE }}
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -eu
+          if [ -z "$KS_B64" ]; then
+            echo "缺少 Secret KEYSTORE_BASE64，终止发布"
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/keystore"
           KS="$RUNNER_TEMP/keystore/syncscope.jks"
-          if [ -n "$KS_B64" ]; then
-            # 优先用仓库 Secret 里的固定密钥：永久有效，不受缓存过期影响
-            printf '%s' "$KS_B64" | base64 -d > "$KS"
-            echo "使用仓库 Secret 中的固定签名密钥"
-          elif [ -s "$KS" ]; then
-            echo "复用缓存的签名密钥"
-          else
-            echo "缓存中没有密钥，生成新的（本次构建结束时会写入缓存供后续复用）"
-            keytool -genkeypair -keystore "$KS" -alias syncscope \
-              -keyalg RSA -keysize 2048 -validity 10950 \
-              -storepass android -keypass android \
-              -dname "CN=SyncScope" -noprompt
-          fi
+          printf '%s' "$KS_B64" | base64 -d > "$KS"
+          echo "使用仓库 Secret 中的正式签名密钥"
 
       - name: Build
         run: |
           set -eu
           BRANCH_BUILD="$(git describe --tags --always 2>/dev/null || true)"
           echo "BRANCH_BUILD=${BRANCH_BUILD}"
-          ./gradlew --no-daemon assembleDebug -PbranchBuild="${BRANCH_BUILD}"
+          ./gradlew --no-daemon assembleRelease -PbranchBuild="${BRANCH_BUILD}"
 
       - name: Sign APK
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -eu
+          if [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "缺少签名 Secret（KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），终止发布"
+            exit 1
+          fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | head -1)"
           if [ -z "$APKSIGNER" ]; then
             echo "未找到 apksigner"
@@ -88,8 +83,8 @@ jobs:
           for apk in $(find app/build/outputs -name '*.apk'); do
             "$APKSIGNER" sign \
               --ks "$RUNNER_TEMP/keystore/syncscope.jks" \
-              --ks-key-alias syncscope \
-              --ks-pass pass:android --key-pass pass:android \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
               --out "signed/$(basename "$apk")" "$apk"
           done
           "$APKSIGNER" verify signed/*.apk
@@ -112,5 +107,6 @@ jobs:
 
             ## 说明
             - 本应用自身不同步任何文件，只负责配置目标客户端的 `.stignore`
-            - 构建类型：Debug；签名：本仓库自签名（与官方签名不同）
+            - 构建类型：Release；签名：仓库固定正式密钥（与官方签名不同）
+            - 与旧 Debug 签名版本签名不同，升级需先卸载旧版
             - REST 模式需在目标客户端开启「Web UI 远程访问」并填入 API key
