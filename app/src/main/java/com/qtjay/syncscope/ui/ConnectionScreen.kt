@@ -70,16 +70,43 @@ private fun Mode.portDefault(): String = when (this) {
     Mode.LOCAL -> "445"
 }
 
-/** 默认配置名：通道方式：ip/共享名。用户没填名称时才用。 */
-private fun defaultName(mode: Mode, address: String, shareName: String): String {
+/** 默认配置名：通道方式：ip/共享名；本地目录带上所选目录路径。用户没填名称时才用。 */
+private fun defaultName(
+    mode: Mode,
+    address: String,
+    shareName: String,
+    shareUri: Uri? = null,
+): String {
     val host = address.trim()
     return when (mode) {
         Mode.SMB -> "SMB：$host" + shareName.trim().takeIf { it.isNotBlank() }
             ?.let { "/$it" }.orEmpty()
         Mode.FTP -> "FTP：$host"
         Mode.WEBDAV -> "WebDAV：$host"
-        Mode.LOCAL -> "本地目录"
+        Mode.LOCAL -> {
+            val path = ChannelPresetStore.localPathLabel(shareUri?.toString().orEmpty())
+            "本地目录" + if (path.isNotBlank() && path != "/") "：$path" else ""
+        }
     }
+}
+
+/** 下拉项文案：配置名称在前，附带通道类型；本地目录再补上路径以区分不同目录。 */
+private fun presetLabel(p: ClientProfile): String {
+    val modeLabel = when (p.kind) {
+        ProfileKind.FTP -> Mode.FTP.label
+        ProfileKind.SMB -> Mode.SMB.label
+        ProfileKind.WEBDAV -> Mode.WEBDAV.label
+        ProfileKind.LOCAL -> Mode.LOCAL.label
+        else -> p.kind.name
+    }
+    val base = p.name.ifBlank { p.subtitle() }
+    val localPath = if (p.kind == ProfileKind.LOCAL) {
+        ChannelPresetStore.localPathLabel(p.treeUri)
+            .takeIf { it.isNotBlank() && it != "/" && !base.contains(it) }
+    } else {
+        null
+    }
+    return listOfNotNull(base, localPath, modeLabel).joinToString(" · ")
 }
 
 /**
@@ -190,7 +217,7 @@ fun ConnectionScreen(
         status = null
     }
 
-    /** 套用一个成功过的预置配置：只带连接信息，不带路径与名称。 */
+    /** 套用一个成功过的预置配置：带出通道类型与连接信息，不带路径与名称。 */
     fun applyPreset(p: ClientProfile) {
         mode = when (p.kind) {
             ProfileKind.FTP -> Mode.FTP
@@ -283,41 +310,7 @@ fun ConnectionScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 通道类型：四种方式收进一个下拉
-            ExposedDropdownMenuBox(
-                expanded = typeExpanded,
-                onExpandedChange = { typeExpanded = it },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                OutlinedTextField(
-                    value = mode.label,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("通道类型") },
-                    trailingIcon = {
-                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded)
-                    },
-                    modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        .fillMaxWidth(),
-                )
-                ExposedDropdownMenu(
-                    expanded = typeExpanded,
-                    onDismissRequest = { typeExpanded = false },
-                ) {
-                    Mode.values().forEach { m ->
-                        DropdownMenuItem(
-                            text = { Text(m.label) },
-                            onClick = {
-                                switchTo(m, m.portDefault())
-                                typeExpanded = false
-                            },
-                        )
-                    }
-                }
-            }
-
-            // 配置下拉：可输入新名称，也可选历史配置（每项可修改/删除）
+            // 配置名称排第一：可输入新名称，也可选历史配置（每项可修改/删除）
             ExposedDropdownMenuBox(
                 expanded = presetExpanded,
                 onExpandedChange = { presetExpanded = it },
@@ -327,7 +320,7 @@ fun ConnectionScreen(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("配置名称（可输入新名称或下拉选旧配置）") },
-                    placeholder = { Text(defaultName(mode, address, shareName)) },
+                    placeholder = { Text(defaultName(mode, address, shareName, shareUri)) },
                     trailingIcon = {
                         ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetExpanded)
                     },
@@ -349,7 +342,7 @@ fun ConnectionScreen(
                         presets.take(ChannelPresetStore.MAX).forEach { p ->
                             DropdownMenuItem(
                                 text = {
-                                    Text(p.name.ifBlank { p.subtitle() }, maxLines = 1)
+                                    Text(presetLabel(p), maxLines = 1)
                                 },
                                 trailingIcon = {
                                     Row {
@@ -386,6 +379,40 @@ fun ConnectionScreen(
                                 },
                             )
                         }
+                    }
+                }
+            }
+
+            // 通道类型：四种方式收进一个下拉；选中历史配置时由 applyPreset 自动带出
+            ExposedDropdownMenuBox(
+                expanded = typeExpanded,
+                onExpandedChange = { typeExpanded = it },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = mode.label,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("通道类型") },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded)
+                    },
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth(),
+                )
+                ExposedDropdownMenu(
+                    expanded = typeExpanded,
+                    onDismissRequest = { typeExpanded = false },
+                ) {
+                    Mode.values().forEach { m ->
+                        DropdownMenuItem(
+                            text = { Text(m.label) },
+                            onClick = {
+                                switchTo(m, m.portDefault())
+                                typeExpanded = false
+                            },
+                        )
                     }
                 }
             }
@@ -614,7 +641,7 @@ fun ConnectionScreen(
                                 target,
                                 ClientProfile(
                                     name = name.trim().ifBlank {
-                                        defaultName(mode, address, shareName)
+                                        defaultName(mode, address, shareName, shareUri)
                                     },
                                     kind = kind,
                                     role = ProfileRole.ACTION,

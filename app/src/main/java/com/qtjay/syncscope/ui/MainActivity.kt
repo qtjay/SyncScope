@@ -91,7 +91,7 @@ fun SyncScopeApp() {
     val appCtx = context.applicationContext
     val initialProfiles = remember(appCtx) { ProfileStore.load(appCtx) }
     var profiles by remember { mutableStateOf(initialProfiles) }
-    // 连接成功过的文件通道配置，顶部三个预置槽位与自动预填都从这里取
+    // 连接成功过的文件通道配置，配置下拉与自动预填都从这里取
     var channelPresets by remember { mutableStateOf(ChannelPresetStore.load(appCtx)) }
     val versionLabel = remember(appCtx) {
         val version = runCatching {

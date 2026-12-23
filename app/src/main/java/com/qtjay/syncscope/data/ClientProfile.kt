@@ -120,7 +120,8 @@ data class ClientProfile(
         ProfileKind.SMB -> "SMB · $host\\$shareName"
         ProfileKind.WEBDAV ->
             "WebDAV · " + (if (useHttps) "https" else "http") + "://$host:$port$path"
-        ProfileKind.LOCAL -> "本地目录"
+        ProfileKind.LOCAL -> "本地目录" + ChannelPresetStore.localPathLabel(treeUri)
+            .takeIf { it.isNotBlank() && it != "/" }?.let { " · $it" }.orEmpty()
     }
 
     fun roleLabel(): String = if (role == ProfileRole.INFO) "客户端" else "文件通道"
