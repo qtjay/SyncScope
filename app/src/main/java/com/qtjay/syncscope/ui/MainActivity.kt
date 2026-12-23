@@ -345,11 +345,15 @@ fun SyncScopeApp() {
             template = if (initial != null) null else fileChannelTemplate(),
             presets = channelPresets,
             folderPath = targetFolder?.path.orEmpty(),
+            onDeletePreset = { preset ->
+                ChannelPresetStore.remove(appCtx, preset.id)
+                channelPresets = ChannelPresetStore.load(appCtx)
+            },
             onCancel = {
                 editing = false
                 editingProfile = null
             },
-            onConnected = { _, profile ->
+            onConnected = { _, profile, editedPresetId ->
                 val folderId = folder?.id.orEmpty()
                 val saved = if (initial != null) {
                     profile.copy(
@@ -369,6 +373,10 @@ fun SyncScopeApp() {
                     persist(profiles.map { if (it.id == initial.id) saved else it })
                 } else {
                     persist(profiles + saved)
+                }
+                // 修改预置时先移除旧条目，避免留下改名前/改参数前的那一份
+                if (!editedPresetId.isNullOrBlank()) {
+                    ChannelPresetStore.remove(appCtx, editedPresetId)
                 }
                 // 只在连接成功（onConnected 由 test().ok 触发）后收录，供下次选择
                 ChannelPresetStore.record(appCtx, saved)

@@ -16,7 +16,7 @@ import com.google.gson.reflect.TypeToken
  */
 object ChannelPresetStore {
 
-    const val MAX = 3
+    const val MAX = 10
 
     private const val PREFS = "syncscope_channel_presets"
     private const val KEY = "presets"
@@ -42,6 +42,11 @@ object ChannelPresetStore {
         val next = listOf(profile.copy(path = "", folderId = "", linkedTo = "")) +
             current.filterNot { fingerprintOf(it) == fingerprint }
         save(context, next.take(MAX))
+    }
+
+    /** 删除一条预置配置（下拉项上的删除图标用）。 */
+    fun remove(context: Context, id: String) {
+        save(context, load(context).filterNot { it.id == id })
     }
 
     private fun save(context: Context, list: List<ClientProfile>) {

@@ -13,9 +13,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -50,7 +59,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Mode { FTP, SMB, WEBDAV, LOCAL }
+private enum class Mode(val label: String) {
+    FTP("FTP"), SMB("SMB"), WEBDAV("WebDAV"), LOCAL("本地");
+}
+
+private fun Mode.portDefault(): String = when (this) {
+    Mode.FTP -> "21"
+    Mode.SMB -> "445"
+    Mode.WEBDAV -> "5005"
+    Mode.LOCAL -> "445"
+}
+
+/** 默认配置名：通道方式：ip/共享名。用户没填名称时才用。 */
+private fun defaultName(mode: Mode, address: String, shareName: String): String {
+    val host = address.trim()
+    return when (mode) {
+        Mode.SMB -> "SMB：$host" + shareName.trim().takeIf { it.isNotBlank() }
+            ?.let { "/$it" }.orEmpty()
+        Mode.FTP -> "FTP：$host"
+        Mode.WEBDAV -> "WebDAV：$host"
+        Mode.LOCAL -> "本地目录"
+    }
+}
 
 /**
  * 给某个同步文件夹配「文件通道」的表单。
@@ -76,12 +106,18 @@ fun ConnectionScreen(
      * 不填路径 —— 每个文件夹的路径本来就不同，填了反而是误导。
      */
     template: ClientProfile? = null,
-    /** 顶部固定展示的成功配置槽位（最多 3 个），点一下即套用连接信息。 */
+    /** 配置下拉里的历史成功配置（最多 10 个），选中即套用连接信息。 */
     presets: List<ClientProfile> = emptyList(),
     /** 当前待配置的 Syncthing 文件夹路径，固定在标题下方显示。 */
     folderPath: String = "",
+    /** 删除一条历史配置（由宿主刷新状态）。 */
+    onDeletePreset: (ClientProfile) -> Unit = {},
     onCancel: (() -> Unit)? = null,
-    onConnected: (SyncChannel, ClientProfile) -> Unit,
+    /**
+     * 连接成功并写入配置。
+     * 第三参是被编辑的历史配置 id：非空表示这次是「修改预置」，宿主需先移除旧条目。
+     */
+    onConnected: (SyncChannel, ClientProfile, String?) -> Unit,
 ) {
     val context = LocalContext.current
     // 预填来源：编辑时用它自己，新建时用模板
@@ -126,6 +162,10 @@ fun ConnectionScreen(
     }
     var testing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<TestResult?>(null) }
+    var typeExpanded by remember { mutableStateOf(false) }
+    var presetExpanded by remember { mutableStateOf(false) }
+    /** 正在修改哪条历史配置；非空时保存要替换该条目而不是新增。 */
+    var editingPresetId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val ready = when (mode) {
@@ -243,52 +283,112 @@ fun ConnectionScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 顶部固定三个预置配置槽位：连接成功过的配置，点一下即套用
-            Text(
-                "预置配置（连接成功过的）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                repeat(ChannelPresetStore.MAX) { index ->
-                    val preset = presets.getOrNull(index)
-                    OutlinedButton(
-                        onClick = { if (preset != null) applyPreset(preset) },
-                        enabled = preset != null,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            preset?.let { it.name.ifBlank { it.subtitle() } }
-                                ?: "预置 ${index + 1}",
-                            maxLines = 1,
+            // 通道类型：四种方式收进一个下拉
+            ExposedDropdownMenuBox(
+                expanded = typeExpanded,
+                onExpandedChange = { typeExpanded = it },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = mode.label,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("通道类型") },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded)
+                    },
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth(),
+                )
+                ExposedDropdownMenu(
+                    expanded = typeExpanded,
+                    onDismissRequest = { typeExpanded = false },
+                ) {
+                    Mode.values().forEach { m ->
+                        DropdownMenuItem(
+                            text = { Text(m.label) },
+                            onClick = {
+                                switchTo(m, m.portDefault())
+                                typeExpanded = false
+                            },
                         )
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ModeButton("FTP", mode == Mode.FTP, Modifier.weight(1f)) {
-                    switchTo(Mode.FTP, "21")
-                }
-                ModeButton("SMB", mode == Mode.SMB, Modifier.weight(1f)) {
-                    switchTo(Mode.SMB, "445")
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ModeButton("WebDAV", mode == Mode.WEBDAV, Modifier.weight(1f)) {
-                    switchTo(Mode.WEBDAV, "5005")
-                }
-                ModeButton("本地", mode == Mode.LOCAL, Modifier.weight(1f)) {
-                    switchTo(Mode.LOCAL, port)
-                }
-            }
-
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("名称（可选，便于区分多个设备）") },
+            // 配置下拉：可输入新名称，也可选历史配置（每项可修改/删除）
+            ExposedDropdownMenuBox(
+                expanded = presetExpanded,
+                onExpandedChange = { presetExpanded = it },
                 modifier = Modifier.fillMaxWidth(),
-            )
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("配置名称（可输入新名称或下拉选旧配置）") },
+                    placeholder = { Text(defaultName(mode, address, shareName)) },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetExpanded)
+                    },
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryEditable)
+                        .fillMaxWidth(),
+                )
+                ExposedDropdownMenu(
+                    expanded = presetExpanded,
+                    onDismissRequest = { presetExpanded = false },
+                ) {
+                    if (presets.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("暂无历史配置，直接输入新名称即可") },
+                            enabled = false,
+                            onClick = {},
+                        )
+                    } else {
+                        presets.take(ChannelPresetStore.MAX).forEach { p ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(p.name.ifBlank { p.subtitle() }, maxLines = 1)
+                                },
+                                trailingIcon = {
+                                    Row {
+                                        IconButton(onClick = {
+                                            applyPreset(p)
+                                            name = p.name
+                                            editingPresetId = p.id
+                                            presetExpanded = false
+                                        }) {
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = "修改该配置",
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            onDeletePreset(p)
+                                            if (editingPresetId == p.id) {
+                                                editingPresetId = null
+                                            }
+                                            presetExpanded = false
+                                        }) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "删除该配置",
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    applyPreset(p)
+                                    name = p.name
+                                    editingPresetId = null
+                                    presetExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
 
             // 新建且拿到了模板时说一声，免得用户以为是自己填的内容
             if (initial == null && source != null && source.kind != ProfileKind.LOCAL) {
@@ -510,16 +610,12 @@ fun ConnectionScreen(
                                 Mode.WEBDAV -> ProfileKind.WEBDAV
                                 Mode.LOCAL -> ProfileKind.LOCAL
                             }
-                            val autoName = when (mode) {
-                                Mode.FTP -> "FTP ${address.trim()}"
-                                Mode.SMB -> "SMB ${address.trim()}\\${shareName.trim()}"
-                                Mode.WEBDAV -> "WebDAV ${address.trim()}"
-                                Mode.LOCAL -> "本地目录"
-                            }
                             onConnected(
                                 target,
                                 ClientProfile(
-                                    name = name.trim().ifBlank { autoName },
+                                    name = name.trim().ifBlank {
+                                        defaultName(mode, address, shareName)
+                                    },
                                     kind = kind,
                                     role = ProfileRole.ACTION,
                                     host = address.trim(),
@@ -532,6 +628,7 @@ fun ConnectionScreen(
                                     useHttps = useHttps,
                                     treeUri = shareUri?.toString().orEmpty(),
                                 ),
+                                editingPresetId,
                             )
                         }
                     }
@@ -542,7 +639,7 @@ fun ConnectionScreen(
                 Text(
                     when {
                         testing -> "测试中…"
-                        initial != null -> "测试并保存"
+                        initial != null || editingPresetId != null -> "测试并保存"
                         else -> "连接"
                     },
                 )
@@ -794,14 +891,5 @@ private fun DirectoryPicker(
                 Text(if (current.isEmpty()) "用根目录" else "用这个目录：/$current")
             }
         }
-    }
-}
-
-@Composable
-private fun ModeButton(text: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    if (selected) {
-        Button(onClick = onClick, modifier = modifier) { Text(text) }
-    } else {
-        OutlinedButton(onClick = onClick, modifier = modifier) { Text(text) }
     }
 }
