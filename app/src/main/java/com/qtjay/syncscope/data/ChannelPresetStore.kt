@@ -1,0 +1,59 @@
+package com.qtjay.syncscope.data
+
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+
+/**
+ * 文件通道「预置配置」池：收录曾经连接成功过的通道配置，供下次给别的文件夹配置时直接套用。
+ *
+ * 与 [ProfileStore] 分开存，因为那边的一份 ACTION 配置归属于某个具体文件夹，
+ * 删掉该文件夹的通道不应该把"这台设备的连接信息"也一起忘掉。
+ *
+ * 只保留连接信息（地址、端口、账号、共享名、域、HTTPS、本地目录授权），
+ * 不存 path —— 每个 Syncthing 文件夹的路径本来就不同，套用旧路径是误导。
+ * 最多 [MAX] 条，按最近使用排序，相同连接信息只留一条。
+ */
+object ChannelPresetStore {
+
+    const val MAX = 3
+
+    private const val PREFS = "syncscope_channel_presets"
+    private const val KEY = "presets"
+
+    fun load(context: Context): List<ClientProfile> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<ClientProfile>>() {}.type
+            Gson().fromJson<List<ClientProfile>>(raw, type)
+                ?.take(MAX)
+                ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 连接成功后调用：同指纹配置去重并提到最前，超出条目数则淘汰最旧的。 */
+    fun record(context: Context, profile: ClientProfile) {
+        val current = load(context)
+        // 本地目录靠 treeUri 区分，其它类型靠连接参数；secret 变化不算新配置
+        val fingerprint = fingerprintOf(profile)
+        val next = listOf(profile.copy(path = "", folderId = "", linkedTo = "")) +
+            current.filterNot { fingerprintOf(it) == fingerprint }
+        save(context, next.take(MAX))
+    }
+
+    private fun save(context: Context, list: List<ClientProfile>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY, Gson().toJson(list))
+            .apply()
+    }
+
+    private fun fingerprintOf(p: ClientProfile): String = listOf(
+        p.kind.name, p.host.trim(), p.port.trim(), p.user.trim(),
+        p.shareName.trim(), p.domain.trim(), p.useHttps.toString(),
+        p.treeUri.trim(),
+    ).joinToString("|")
+}

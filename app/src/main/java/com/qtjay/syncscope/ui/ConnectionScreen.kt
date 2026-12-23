@@ -42,6 +42,7 @@ import com.qtjay.syncscope.channel.SyncChannel
 import com.qtjay.syncscope.channel.TestResult
 import com.qtjay.syncscope.channel.WebdavChannel
 import com.qtjay.syncscope.core.model.BrowseEntry
+import com.qtjay.syncscope.data.ChannelPresetStore
 import com.qtjay.syncscope.data.ClientProfile
 import com.qtjay.syncscope.data.ProfileKind
 import com.qtjay.syncscope.data.ProfileRole
@@ -75,6 +76,10 @@ fun ConnectionScreen(
      * 不填路径 —— 每个文件夹的路径本来就不同，填了反而是误导。
      */
     template: ClientProfile? = null,
+    /** 顶部固定展示的成功配置槽位（最多 3 个），点一下即套用连接信息。 */
+    presets: List<ClientProfile> = emptyList(),
+    /** 当前待配置的 Syncthing 文件夹路径，固定在标题下方显示。 */
+    folderPath: String = "",
     onCancel: (() -> Unit)? = null,
     onConnected: (SyncChannel, ClientProfile) -> Unit,
 ) {
@@ -145,6 +150,31 @@ fun ConnectionScreen(
         status = null
     }
 
+    /** 套用一个成功过的预置配置：只带连接信息，不带路径与名称。 */
+    fun applyPreset(p: ClientProfile) {
+        mode = when (p.kind) {
+            ProfileKind.FTP -> Mode.FTP
+            ProfileKind.WEBDAV -> Mode.WEBDAV
+            ProfileKind.LOCAL -> Mode.LOCAL
+            else -> Mode.SMB
+        }
+        address = p.host
+        port = p.port.ifBlank {
+            when (mode) {
+                Mode.FTP -> "21"
+                Mode.WEBDAV -> "5005"
+                else -> "445"
+            }
+        }
+        user = p.user
+        password = p.secret
+        shareName = p.shareName
+        domain = p.domain
+        useHttps = p.useHttps
+        shareUri = p.treeUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        status = null
+    }
+
     /** 用当前表单里填的内容临时拼一条通道，用来连测试或浏览目录。 */
     fun buildTarget(): SyncChannel? = when (mode) {
         Mode.FTP -> FtpChannel(
@@ -177,17 +207,31 @@ fun ConnectionScreen(
         Mode.LOCAL -> shareUri?.let { ShareChannel(context.applicationContext, it) }
     }
 
+    // 标题下方固定带一行待配置文件夹的 Syncthing 路径，滚动时也不会丢上下文
+    val titleContent: @Composable () -> Unit = {
+        Column {
+            Text(title)
+            if (folderPath.isNotBlank()) {
+                Text(
+                    folderPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             if (onCancel != null) {
                 TopAppBar(
-                    title = { Text(title) },
+                    title = titleContent,
                     navigationIcon = {
                         TextButton(onClick = onCancel) { Text("返回") }
                     },
                 )
             } else {
-                TopAppBar(title = { Text(title) })
+                TopAppBar(title = titleContent)
             }
         },
     ) { padding ->
@@ -199,6 +243,29 @@ fun ConnectionScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 顶部固定三个预置配置槽位：连接成功过的配置，点一下即套用
+            Text(
+                "预置配置（连接成功过的）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(ChannelPresetStore.MAX) { index ->
+                    val preset = presets.getOrNull(index)
+                    OutlinedButton(
+                        onClick = { if (preset != null) applyPreset(preset) },
+                        enabled = preset != null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            preset?.let { it.name.ifBlank { it.subtitle() } }
+                                ?: "预置 ${index + 1}",
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ModeButton("FTP", mode == Mode.FTP, Modifier.weight(1f)) {
                     switchTo(Mode.FTP, "21")

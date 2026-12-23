@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,10 +42,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+import com.qtjay.syncscope.BuildConfig
 import com.qtjay.syncscope.channel.CompositeChannel
 import com.qtjay.syncscope.channel.SyncChannel
 import com.qtjay.syncscope.core.model.Folder
 import com.qtjay.syncscope.core.model.FolderStatus
+import com.qtjay.syncscope.data.ChannelPresetStore
 import com.qtjay.syncscope.data.ClientProfile
 import com.qtjay.syncscope.data.ProfileRole
 import com.qtjay.syncscope.data.ProfileStore
@@ -88,6 +91,18 @@ fun SyncScopeApp() {
     val appCtx = context.applicationContext
     val initialProfiles = remember(appCtx) { ProfileStore.load(appCtx) }
     var profiles by remember { mutableStateOf(initialProfiles) }
+    // 连接成功过的文件通道配置，顶部三个预置槽位与自动预填都从这里取
+    var channelPresets by remember { mutableStateOf(ChannelPresetStore.load(appCtx)) }
+    val versionLabel = remember(appCtx) {
+        val version = runCatching {
+            appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "?"
+        val branch = BuildConfig.BRANCH_BUILD
+        buildString {
+            append("SyncScope v").append(version)
+            if (branch.isNotBlank() && branch != "v$version") append(" · ").append(branch)
+        }
+    }
     // 启动时自动接上上次那台客户端：省得每次进来都要手动点一次。
     // 存下来的 id 可能已经过期（配置被删了），所以这里要校验它还在不在。
     var activeId by remember {
@@ -168,20 +183,13 @@ fun SyncScopeApp() {
     }
 
     /**
-     * 新建文件通道时的预填模板：取最近一份同类配置（排除正在编辑的那份）。
+     * 新建文件通道时的预填模板：取预置池里最近成功过的那一份。
      *
      * 同一台设备上给多个文件夹配通道时，地址、端口、账号、共享名基本是同一套，
      * 只有路径不同 —— 每次都重敲一遍既费事又容易敲错。
+     * 池子独立于已保存的 ACTION 配置，删掉某个文件夹的通道不会让候选消失。
      */
-    fun fileChannelTemplate(): ClientProfile? {
-        val linked = activeId.orEmpty()
-        val editing = editingProfile?.id
-        return profiles.lastOrNull {
-            it.role == ProfileRole.ACTION &&
-                (it.linkedTo.isBlank() || it.linkedTo == linked) &&
-                it.id != editing
-        }
-    }
+    fun fileChannelTemplate(): ClientProfile? = channelPresets.firstOrNull()
 
     /** 已经配过文件通道的文件夹 id —— 主界面上这些不再显示"配置"按钮。 */
     fun configuredFolderIds(): Set<String> {
@@ -330,10 +338,13 @@ fun SyncScopeApp() {
 
     if (editing) {
         val initial = editingProfile
+        val targetFolder = folder
         ConnectionScreen(
-            title = if (initial != null) "编辑文件通道：${initial.name}" else "给文件夹配文件通道",
+            title = "给${targetFolder?.displayName ?: "该"}文件夹配文件通道",
             initial = initial,
             template = if (initial != null) null else fileChannelTemplate(),
+            presets = channelPresets,
+            folderPath = targetFolder?.path.orEmpty(),
             onCancel = {
                 editing = false
                 editingProfile = null
@@ -359,6 +370,9 @@ fun SyncScopeApp() {
                 } else {
                     persist(profiles + saved)
                 }
+                // 只在连接成功（onConnected 由 test().ok 触发）后收录，供下次选择
+                ChannelPresetStore.record(appCtx, saved)
+                channelPresets = ChannelPresetStore.load(appCtx)
                 editing = false
                 editingProfile = null
                 fileChannelKey++
@@ -578,61 +592,73 @@ fun SyncScopeApp() {
                 // 先拷成局部 val：委托属性没法智能转换成非空
                 val info = infoChannel
                 val current = folder
-                when {
-                    info == null -> {
-                        Text(
-                            "还没有客户端。点左上角菜单 →「＋ 添加客户端」。",
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-
-                    current == null -> {
-                        FolderPickScreen(
-                            channel = info,
-                            folders = folders,
-                            statuses = statuses,
-                            configured = configuredFolderIds(),
-                            loading = connecting,
-                            onOpen = {
-                                folderView = FolderView.TREE
-                                folder = it
-                            },
-                            onEdit = {
-                                folderView = FolderView.CHANNEL
-                                folder = it
-                            },
-                            onReload = { reloadKey++ },
-                        )
-                    }
-
-                    else -> {
-                        val ch = folderChannel
-                        val actionProfile = fileChannelProfileOf(current.id)
-                        if (ch == null) {
-                            Text("正在准备通道…", modifier = Modifier.padding(16.dp))
-                        } else {
-                            FolderScreen(
-                                channel = ch,
-                                folder = current,
-                                folderStatus = statuses[current.id],
-                                initialView = folderView,
-                                fileChannel = fileChannel,
-                                fileChannelLabel = actionProfile?.let {
-                                    "${it.name} · ${it.subtitle()}"
-                                },
-                                onAddFileChannel = {
-                                    editingProfile = null
-                                    editing = true
-                                },
-                                onEditFileChannel = {
-                                    editingProfile = actionProfile
-                                    editing = true
-                                },
-                                onRemoveFileChannel = { removeFileChannel() },
-                                onBack = { folder = null },
+                Column(modifier = Modifier.weight(1f)) {
+                    when {
+                        info == null -> {
+                            Text(
+                                "还没有客户端。点左上角菜单 →「＋ 添加客户端」。",
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
+    
+                        current == null -> {
+                            FolderPickScreen(
+                                channel = info,
+                                folders = folders,
+                                statuses = statuses,
+                                configured = configuredFolderIds(),
+                                loading = connecting,
+                                onOpen = {
+                                    folderView = FolderView.TREE
+                                    folder = it
+                                },
+                                onEdit = {
+                                    folderView = FolderView.CHANNEL
+                                    folder = it
+                                },
+                                onReload = { reloadKey++ },
+                            )
+                        }
+    
+                        else -> {
+                            val ch = folderChannel
+                            val actionProfile = fileChannelProfileOf(current.id)
+                            if (ch == null) {
+                                Text("正在准备通道…", modifier = Modifier.padding(16.dp))
+                            } else {
+                                FolderScreen(
+                                    channel = ch,
+                                    folder = current,
+                                    folderStatus = statuses[current.id],
+                                    initialView = folderView,
+                                    fileChannel = fileChannel,
+                                    fileChannelLabel = actionProfile?.let {
+                                        "${it.name} · ${it.subtitle()}"
+                                    },
+                                    onAddFileChannel = {
+                                        editingProfile = null
+                                        editing = true
+                                    },
+                                    onEditFileChannel = {
+                                        editingProfile = actionProfile
+                                        editing = true
+                                    },
+                                    onRemoveFileChannel = { removeFileChannel() },
+                                    onBack = { folder = null },
+                                )
+                            }
+                        }
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        versionLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
